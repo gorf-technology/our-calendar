@@ -275,8 +275,9 @@ a{color:inherit;text-decoration:none}
 // v1.0.1: 홈 화면 아이콘(apple-touch-icon.png), 매년 반복 디데이가 지난 날짜면 D+로 세고 다음 기념일은 아래 줄에 표시
 // v1.0.2: 생일·휴무일은 년/월/일 휠, 일정 시간은 시작·끝을 한 화면 휠로 고름(iOS 기본 날짜칸이 열자마자 값을 넣는 문제 해결).
 //         #k= 없는 주소로 열어도 이 기기에서 쓰던 캘린더로 들어감
+// v1.0.3: 알림 화면을 열기만 하면 모두 읽음 처리(배지 사라짐). "모두 읽음" 버튼 없앰. 이번에 새로 온 알림은 그 화면에서만 굵게
 // =====================================================================
-const APP_VERSION = '1.0.2';
+const APP_VERSION = '1.0.3';
 const CFG = {
   url: 'https://buuoophntnmtsoswzysm.supabase.co',
   key: 'sb_publishable_TgQ_ImnrP4L2e0aWQuk1uw_rKJ-2c--'
@@ -873,9 +874,7 @@ SCREENS.notify = function(){
   var n = S.notif;
   var h = '<div class="page" style="gap:24px;padding-bottom:calc(28px + var(--sab))">';
   var any = n && n.length;
-  var unread = any && n.some(function(x){ return !x.read; });
-  h += '<div class="ntop"><button type="button" class="icon-btn" data-act="home" aria-label="홈으로 돌아가기">' + ICON.back + '</button><span class="ti">알림</span>' +
-       (unread ? '<button type="button" class="r" data-act="readall">모두 읽음</button>' : '<span></span>') + '</div>';
+  h += '<div class="ntop"><button type="button" class="icon-btn" data-act="home" aria-label="홈으로 돌아가기">' + ICON.back + '</button><span class="ti">알림</span><span></span></div>';
   if (!n) { h += '<div class="skel"><span><i></i><b style="width:180px"></b></span><span><i></i><b style="width:120px"></b></span></div></div>'; return h; }
   if (!any) {
     h += '<div class="nempty"><span style="width:72px;height:72px;border-radius:50%;background:#fff;display:flex;align-items:center;justify-content:center">' + ICON.bell('#8B919C', 28) + '</span>' +
@@ -1421,7 +1420,7 @@ var ACT = {
   go:function(a){
     var p = a.split(':');
     if (p[0] === 'onboard') { S.form = null; go('onboard', { mode:p[1] || 'create' }); return; }
-    if (p[0] === 'notify') { S.notif = null; go('notify'); loadNotif(); return; }
+    if (p[0] === 'notify') { S.notif = null; if (S.data) S.data.unread = 0; go('notify'); loadNotif(); return; }
     if (p[0] === 'profile') { S.form = null; }
     go(p[0]);
   },
@@ -1630,10 +1629,19 @@ function shiftMonth(n){
   if (needWindow()) sync(true);
 }
 function shiftDay(n){ S.dayDate = addDays(S.dayDate, n); S.sel = S.dayDate; S.view = { y:P(S.dayDate).y, m:P(S.dayDate).m }; try { history.replaceState({ s:'day', p:{ date:S.dayDate } }, '', location.href); } catch (e) {} render(); if (needWindow()) sync(true); }
+// 알림 화면을 열면: 목록을 먼저 받아(새 알림은 굵게 보이도록) 그다음 서버에 모두 읽음 처리
 function loadNotif(){
   api('cal_list_activity', { p_key:S.key, p_member_id:S.memberId, p_limit:100 }).then(function(r){
     S.notif = r || []; if (S.screen === 'notify') render();
+    if (S.notif.some(function(x){ return !x.read; })) markAllRead();
   }, function(e){ if (!handleErr(e, true)) {} S.notif = S.notif || []; if (S.screen === 'notify') render(); });
+}
+function markAllRead(){
+  if (S.data) S.data.unread = 0;
+  api('cal_mark_read', { p_key:S.key, p_member_id:S.memberId }).then(function(){
+    if (S.data) S.data.unread = 0;          // 그사이 동기화가 옛 개수를 가져왔어도 다시 0
+    if (S.screen === 'home') render();
+  }, function(){ /* 실패하면 다음 동기화 때 배지가 다시 보이고, 다음에 열 때 다시 처리 */ });
 }
 
 // 좌우로 밀기: 홈 달력은 달, 하루 보기는 날
