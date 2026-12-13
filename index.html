@@ -234,7 +234,7 @@ a{color:inherit;text-decoration:none}
 .aopt.red{color:var(--red)}
 .acancel{height:56px;border-radius:18px;background:#fff;display:flex;align-items:center;justify-content:center;font-size:17px;font-weight:700;width:100%}
 .alist{max-height:50vh;overflow-y:auto}
-.toast{position:fixed;left:50%;bottom:calc(32px + var(--sab));transform:translateX(-50%);z-index:50;min-height:48px;max-width:calc(100% - 40px);padding:12px 18px;border-radius:24px;background:var(--ink);color:#fff;display:flex;align-items:center;gap:8px;font-size:15px;font-weight:600;animation:up .2s ease-out}
+.toast{position:fixed;left:50%;bottom:calc(32px + var(--sab));transform:translateX(-50%);z-index:50;min-height:48px;width:max-content;max-width:calc(100% - 40px);padding:12px 18px;border-radius:24px;background:var(--ink);color:#fff;display:flex;align-items:center;gap:8px;font-size:15px;font-weight:600;animation:up .2s ease-out}
 .toast.act{padding:4px 6px 4px 18px;gap:12px}
 .toast .retry{height:40px;padding:0 14px;border-radius:20px;background:#3A3F4B;color:#fff;font-size:14px;font-weight:700}
 .center-msg{min-height:100vh;min-height:100dvh;display:flex;align-items:center;justify-content:center;color:var(--sub);font-size:15px}
@@ -293,8 +293,9 @@ a{color:inherit;text-decoration:none}
 //         설정 > 아침 알림 켜기·끄기·시험 알림. 알림을 누르면 #m=<내 id> 로 열려 그 캘린더로 들어감.
 //         홈 화면 앱(사파리와 저장 공간이 따로)에서 기억된 캘린더가 없으면 새 캘린더 대신 "링크 붙여 넣기" 화면.
 //         사파리 탭에서 #k= 없이 열려 기억된 캘린더로 들어가면 #k= 를 붙여 한 번 다시 읽음(그 화면에서 홈 화면에 추가해도 아이콘 주소에 #k= 가 남게)
+// v1.2.1: 연결이 끊긴 동안 5초마다 다시 시도(띠가 저절로 사라짐). 토스트가 화면 절반 폭에서 줄바꿈되던 문제 수정(width:max-content)
 // =====================================================================
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.2.1';
 const CFG = {
   url: 'https://buuoophntnmtsoswzysm.supabase.co',
   key: 'sb_publishable_TgQ_ImnrP4L2e0aWQuk1uw_rKJ-2c--'
@@ -1759,7 +1760,7 @@ var ACT = {
     }, function(e){
       S.push.busy = false; render();
       var c = e && e.code;
-      if (c === 'denied') toastPlain('알림이 막혀 있어요. 설정에서 허용해 주세요');
+      if (c === 'denied') toastPlain('설정에서 알림을 허용해 주세요');
       else if (c === 'dismissed') return;
       else if (c === 'network') toastPlain('연결이 끊겨서 켜지 못했어요');
       else if (c === 'invalid_key' || c === 'not_member') handleErr(e);
@@ -1784,7 +1785,7 @@ var ACT = {
     if (S.offline) return;
     api('cal_push_test', { p_key:S.key, p_member_id:S.memberId }).then(function(){ toast('시험 알림을 보냈어요'); }, function(e){
       if (e.code === 'too_soon') { toastPlain('1분 뒤에 다시 해 주세요'); return; }
-      if (e.code === 'no_subscription') { S.push.healed = false; pushHeal(); toastPlain('알림 연결을 다시 했어요. 한 번 더 눌러 주세요'); return; }
+      if (e.code === 'no_subscription') { S.push.healed = false; pushHeal(); toastPlain('다시 한 번 눌러 주세요'); return; }
       handleErr(e);
     });
   },
@@ -1971,7 +1972,7 @@ function savePushTime(min){
   if (min === myPushMin()) return;
   api('cal_push_set_time', { p_key:S.key, p_member_id:S.memberId, p_min:min }).then(function(ms){
     if (S.data && ms) S.data.members = ms;
-    render(); toast('알림 시각을 ' + fromMin(min) + '으로 바꿨어요');
+    render(); toast(fromMin(min) + '에 알려 드려요');
   }, function(e){
     if (e.code === 'invalid_time') { toastPlain('05:00~12:00 사이로 골라 주세요'); return; }
     handleErr(e);
@@ -1982,9 +1983,13 @@ function pushDropLocal(){
   if (swReg && swReg.pushManager) swReg.pushManager.getSubscription().then(function(sub){ if (sub) return sub.unsubscribe(); }).catch(function(){});
 }
 
+// 30초마다 새로 받기. 연결이 끊긴 동안(띠가 보일 때)은 5초마다 다시 시도
+var lastPoll = 0;
 setInterval(function(){
-  if (document.visibilityState === 'visible' && S.memberId && !S.sheet) sync();
-}, POLL_MS);
+  if (document.visibilityState !== 'visible' || !S.memberId || S.sheet) return;
+  if (Date.now() - lastPoll < (S.offline ? 5000 : POLL_MS)) return;
+  lastPoll = Date.now(); sync();
+}, 5000);
 document.addEventListener('visibilitychange', function(){
   if (document.visibilityState === 'visible' && S.memberId) { sync(); if (S.screen === 'notify') loadNotif(); }
 });
