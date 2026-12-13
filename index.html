@@ -9,6 +9,7 @@
 <title>둘만의 캘린더</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 132 96'%3E%3Ccircle cx='48' cy='48' r='44' fill='%232F6FE4'/%3E%3Ccircle cx='84' cy='48' r='44' fill='%23F27BAA'/%3E%3C/svg%3E">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.json">
 <style>
 @font-face{font-family:'Pretendard';src:url(fonts/Pretendard-Medium.subset.woff2) format('woff2');font-weight:500;font-display:swap}
 @font-face{font-family:'Pretendard';src:url(fonts/Pretendard-SemiBold.subset.woff2) format('woff2');font-weight:600;font-display:swap}
@@ -288,13 +289,19 @@ a{color:inherit;text-decoration:none}
 // v1.1.0: 여러 날 이어지는 일정(최대 31일). 일정 시트의 "날짜"·"시간" 줄 → "시작"·"종료" 줄, 한 휠 화면에서 시작/종료 칸을 오가며 고름.
 //         달력은 기간의 모든 날에 막대, 목록은 첫날 "19:00~"·중간 "종일"·마지막 "~11:00" + "2/3일".
 //         저장은 cal_save_event_v2(스키마 v1.2 필요). 여러 날 일정은 매년 반복 불가
+// v1.2.0: 아침 알림(웹 푸시, 스키마 v1.4 필요). 사람마다 알림 시각 05:00~12:00, 30분 단위(기본 07:00). manifest.json(start_url 없음)·sw.js(캐시 없음, 이 파일과 같은 버전 묶음).
+//         설정 > 아침 알림 켜기·끄기·시험 알림. 알림을 누르면 #m=<내 id> 로 열려 그 캘린더로 들어감.
+//         홈 화면 앱(사파리와 저장 공간이 따로)에서 기억된 캘린더가 없으면 새 캘린더 대신 "링크 붙여 넣기" 화면.
+//         사파리 탭에서 #k= 없이 열려 기억된 캘린더로 들어가면 #k= 를 붙여 한 번 다시 읽음(그 화면에서 홈 화면에 추가해도 아이콘 주소에 #k= 가 남게)
 // =====================================================================
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 const CFG = {
   url: 'https://buuoophntnmtsoswzysm.supabase.co',
   key: 'sb_publishable_TgQ_ImnrP4L2e0aWQuk1uw_rKJ-2c--'
 };
 const POLL_MS = 30000;
+// 웹 푸시 VAPID 공개키(비밀 아님). 비밀키는 Supabase Edge Function Secrets(VAPID_PRIVATE_KEY)에만 있음
+const VAPID_PUBLIC = 'BO4poDG4KKqwwzuHVEFMIe0hgG9RsoihpaaSg7jlW9I2JKGAQ3T1eBg1L0LgE75Jbv6GoBs0W_FINaSoN9ZERxc';
 const DEFAULT_BIRTHDAY = '2026-11-15';
 
 // ---------------------------------------------------------------------
@@ -436,7 +443,8 @@ var S = {
   set:null,              // 기기별 설정
   offline:false, syncing:false, loadedOnce:false,
   room:null,             // cal_get_room 결과 (가입 전)
-  sheet:null, notif:null, busy:false
+  sheet:null, notif:null, busy:false,
+  push:{ on:false, busy:false, healed:false }   // 아침 알림: 이 기기 구독 여부
 };
 function roomTag(){ return S.key ? S.key.slice(0, 16) : 'none'; }
 function defaultSet(role){
@@ -664,6 +672,7 @@ function sync(force){
     saveCache();
     setOffline(false);
     refreshAfterData();
+    pushHeal();
   }, function(e){
     if (seq !== syncSeq) return;
     S.syncing = false;
@@ -1018,6 +1027,14 @@ SCREENS.settings = function(){
        '<select data-field="weekStart" aria-label="한 주의 시작"><option value="0"' + (S.set.weekStart ? '' : ' selected') + '>일요일</option><option value="1"' + (S.set.weekStart ? ' selected' : '') + '>월요일</option></select></span></div>' +
        '<div class="li"><span class="k">하루 보기 시간</span><span class="v num"><span class="sel-wrap">' + pad(S.set.dayStart) + ':00<select data-field="dayStart" aria-label="하루 보기 시작 시각">' + hOpts(0, S.set.dayEnd - 4, S.set.dayStart) + '</select></span>&nbsp;–&nbsp;' +
        '<span class="sel-wrap">' + pad(S.set.dayEnd) + ':00<select data-field="dayEnd" aria-label="하루 보기 끝 시각">' + hOpts(S.set.dayStart + 4, 24, S.set.dayEnd) + '</select></span>' + ICON.chev + '</span></div></div></div>';
+  // 아침 알림
+  var pa = pushAvail(), pon = pa === 'ok' && S.push.on;
+  h += '<div class="sec"><span class="h">아침 알림</span><div class="box">' +
+       '<button type="button" class="li" id="pushrow" data-act="pushtoggle" aria-pressed="' + pon + '"' + ((pa !== 'ok' || S.push.busy || S.offline) ? ' disabled' : '') +
+       ' style="min-height:60px;padding:10px 0' + (pa !== 'ok' ? ';opacity:.45' : '') + '"><span class="ks"><span class="k">매일 아침 알림</span><small>오늘 나·' + esc(pName()) + '·같이 일정 수와 제목</small></span><span class="sw"></span></button>';
+  if (pon) h += '<button type="button" class="li" data-act="pushtime"' + (S.offline ? ' disabled style="opacity:.35"' : '') + '><span class="k">알림 시각</span><span class="v num">' + fromMin(myPushMin()) + ICON.chev + '</span></button>';
+  if (pon) h += '<button type="button" class="li" data-act="pushtest"' + (S.offline ? ' disabled style="opacity:.35"' : '') + '><span class="k">시험 알림 보내기</span>' + ICON.chev + '</button>';
+  h += '</div><span class="note">' + pushNote(pa) + '</span></div>';
   // 함께 쓰는 사람
   h += '<div class="sec"><span class="h">함께 쓰는 사람</span><div class="box">' +
        '<div class="li" style="min-height:60px;justify-content:flex-start"><span style="width:32px;height:32px;border-radius:50%;background:' + (pr ? col('fr').hex : '#E2E5EB') + ';flex:none"></span>' +
@@ -1102,6 +1119,17 @@ SCREENS.who = function(){
   h += '</div></div>';
   return h;
 };
+// 홈 화면 앱인데 이 앱 저장 공간에 기억된 캘린더가 없을 때(새 캘린더를 실수로 만들지 않게)
+SCREENS.linkin = function(){
+  var v = S.params.v || '';
+  return '<div class="intro s56">' + heroSvg() +
+    '<div style="display:flex;flex-direction:column;gap:10px"><h1>캘린더 링크를<br>붙여 넣어 주세요</h1>' +
+    '<p>홈 화면 앱은 사파리와 저장 공간이 따로라서 처음 한 번은 쓰던 캘린더의 링크가 필요해요. 사파리에서 캘린더를 열고 설정 → 초대 링크 다시 보내기 → 복사를 누르면 돼요.</p></div>' +
+    '<label class="field"><span>캘린더 링크</span><input type="url" class="inp" data-field="linkin" value="' + esc(v) + '" placeholder="https://…#k=…" autocomplete="off" autocapitalize="off" spellcheck="false"></label>' +
+    '<div class="bottom"><button type="button" class="cta" id="linkgo" data-act="linkgo"' + (linkKey(v) ? '' : ' disabled') + '>들어가기</button>' +
+    '<button type="button" class="textlink" data-act="go" data-arg="onboard:create">새 캘린더 만들기</button></div></div>';
+};
+function linkKey(t){ var m = /[#&]k=([A-Za-z0-9_-]{20,})/.exec(t || ''); return m ? m[1] : null; }
 SCREENS.linkerr = function(){
   var net = S.params.net;
   return '<div class="intro">' + brokenSvg() +
@@ -1298,6 +1326,11 @@ document.addEventListener('input', function(ev){
     var s = S.sheet;
     if (f === 'title') { s.title = el.value; var b = document.getElementById('sheetsave'); if (b) b.disabled = !(sheetValid() && !S.offline && !s.saving); return; }
     if (f === 'memo') { s.memo = el.value; return; }
+    return;
+  }
+  if (f === 'linkin') {
+    S.params.v = el.value;
+    var lb = document.getElementById('linkgo'); if (lb) lb.disabled = !linkKey(el.value);
     return;
   }
   if (f === 'name' && S.form) {
@@ -1651,6 +1684,7 @@ var ACT = {
   leavego:function(){
     closeDialog();
     api('cal_leave', { p_key:S.key, p_member_id:S.memberId }).then(function(){
+      pushDropLocal();                      // 서버 구독은 cal_leave 가 지움. 이 기기 구독도 해제
       forgetMember(); LS.del('cal.cache.' + roomTag()); LS.del('cal.set.' + roomTag());
       S.key = null; S.memberId = null; S.data = null; S.win = null; S.loadedOnce = false;
       try { history.replaceState(null, '', location.pathname); } catch (e) {}
@@ -1699,6 +1733,68 @@ var ACT = {
     var x = r.members.filter(function(m){ return m.id === id; })[0]; if (!x) return;
     S.memberId = x.id; S.role = x.role; rememberMember(x.id, x.role);
     S.set = loadSet(); initView();
+    go('home', {}, { replace:true }); sync(true);
+  },
+  pushtoggle:function(){
+    if (S.push.busy || S.offline || pushAvail() !== 'ok') return;
+    if (S.push.on) { pushOff(); return; }
+    S.push.busy = true;
+    var perm = Notification.requestPermission();   // 누른 그 순간에 물어야 함(iOS)
+    render();
+    Promise.resolve(perm).then(function(p){
+      if (p !== 'granted') { var er = new Error(p); er.code = p === 'denied' ? 'denied' : 'dismissed'; throw er; }
+      return navigator.serviceWorker.ready;
+    }).then(function(reg){
+      swReg = reg;
+      return reg.pushManager.getSubscription().then(function(old){
+        if (old && keyMatch(old)) return old;
+        return (old ? old.unsubscribe().catch(function(){}) : Promise.resolve()).then(function(){
+          return reg.pushManager.subscribe({ userVisibleOnly:true, applicationServerKey:b64ToU8(VAPID_PUBLIC) });
+        });
+      });
+    }).then(function(sub){
+      return api('cal_push_subscribe', subArgs(sub)).catch(function(e){ sub.unsubscribe().catch(function(){}); throw e; });
+    }).then(function(){
+      S.push.on = true; S.push.busy = false; S.push.healed = true; render(); toast('아침 알림을 켰어요');
+    }, function(e){
+      S.push.busy = false; render();
+      var c = e && e.code;
+      if (c === 'denied') toastPlain('알림이 막혀 있어요. 설정에서 허용해 주세요');
+      else if (c === 'dismissed') return;
+      else if (c === 'network') toastPlain('연결이 끊겨서 켜지 못했어요');
+      else if (c === 'invalid_key' || c === 'not_member') handleErr(e);
+      else toastPlain('알림을 켜지 못했어요');
+    });
+  },
+  pushtime:function(){
+    if (S.offline) return;
+    var cur = myPushMin(), hs = [], ms = [0, 30];
+    for (var i = 5; i <= 12; i++) hs.push(i);
+    pkOpen({
+      title:'알림 시각', onDone:savePushTime,
+      cols:{ h:{ vals:hs, list:hs.map(function(x){ return pad(x); }), idx:Math.max(0, hs.indexOf(Math.floor(cur / 60))) },
+             m:{ vals:ms, list:['00', '30'], idx:cur % 60 === 30 ? 1 : 0 } },
+      body:function(){ return '<div class="wheels">' + wCol('h') + '<span class="wsep">:</span>' + wCol('m') + '</div>'; },
+      onPick:function(){ if (pkGet('h') === 12 && pkGet('m') !== 0) pkSet('m', 0); },
+      value:function(){ return pkGet('h') * 60 + pkGet('m'); },
+      foot:function(){ return { text:'매일 ' + fromMin(this.value()) + '에 오늘 일정을 알려 드려요' }; }
+    });
+  },
+  pushtest:function(){
+    if (S.offline) return;
+    api('cal_push_test', { p_key:S.key, p_member_id:S.memberId }).then(function(){ toast('시험 알림을 보냈어요'); }, function(e){
+      if (e.code === 'too_soon') { toastPlain('1분 뒤에 다시 해 주세요'); return; }
+      if (e.code === 'no_subscription') { S.push.healed = false; pushHeal(); toastPlain('알림 연결을 다시 했어요. 한 번 더 눌러 주세요'); return; }
+      handleErr(e);
+    });
+  },
+  linkgo:function(){
+    var k = linkKey(S.params.v); if (!k) return;
+    try { history.replaceState(null, '', location.pathname + '#k=' + k); } catch (e) {}
+    S.key = k; S.form = null;
+    var mm = memberMap()[k];
+    if (!mm) { resolveRoom(); return; }
+    S.memberId = mm.id; S.role = mm.role; S.set = loadSet(); initView();
     go('home', {}, { replace:true }); sync(true);
   },
   newcal:function(){ try { history.replaceState(null, '', location.pathname); } catch (e) {} S.key = null; S.form = null; go('onboard', { mode:'create' }, { replace:true }); },
@@ -1782,17 +1878,26 @@ function resolveRoom(){
   });
 }
 function boot(){
-  var m = /[#&]k=([A-Za-z0-9_-]{20,})/.exec(location.hash || '');
-  S.key = m ? m[1] : null;
+  var hash = location.hash || '';
+  S.key = linkKey(hash);
   if (!S.key) {
-    // 주소에 키가 없어도 이 기기에서 쓰던 캘린더가 있으면 그리로(가장 최근에 기억한 것)
-    var known = Object.keys(memberMap());
-    if (known.length) {
-      S.key = known[known.length - 1];
+    // 주소에 키가 없어도 이 기기에서 쓰던 캘린더가 있으면 그리로.
+    // 알림에서 열면 #m=<내 member id> → 그 사람으로 기억된 캘린더, 아니면 가장 최근에 기억한 것
+    var map = memberMap(), known = Object.keys(map);
+    var mid = /[#&]m=([0-9a-f-]{36})/.exec(hash);
+    if (mid) known.forEach(function(k){ if (map[k] && map[k].id === mid[1]) S.key = k; });
+    if (!S.key && known.length) S.key = known[known.length - 1];
+    if (S.key) {
       try { history.replaceState(null, '', location.pathname + '#k=' + S.key); } catch (e) {}
+      // 사파리 탭: #k= 를 붙인 주소로 한 번 다시 읽음(manifest 가 있으면 홈 화면 아이콘은 "읽어 들인 주소"를 쓰므로)
+      if (!mid && !isStandalone() && linkKey(location.hash) === S.key) { location.reload(); return; }
     }
   }
-  if (!S.key) { S.form = null; go('onboard', { mode:'create' }, { replace:true }); return; }
+  if (!S.key) {
+    S.form = null;
+    if (isStandalone()) { go('linkin', {}, { replace:true }); return; }   // 홈 화면 앱: 새 캘린더 대신 링크부터
+    go('onboard', { mode:'create' }, { replace:true }); return;
+  }
   var mm = memberMap()[S.key];
   if (!mm) { resolveRoom(); return; }
   S.memberId = mm.id; S.role = mm.role;
@@ -1803,6 +1908,80 @@ function boot(){
   go('home', {}, { replace:true });
   sync(true);
 }
+// ---------------------------------------------------------------------
+// 아침 알림(웹 푸시). 서비스 워커는 sw.js(캐시 없음). 구독은 기기마다 하나
+// ---------------------------------------------------------------------
+var swReg = null;
+function isStandalone(){ try { return navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches; } catch (e) { return false; } }
+function isIOS(){ return /iP(hone|od|ad)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); }
+// 'ok' | 'home'(아이폰 사파리 탭: 홈 화면 앱에서만 가능) | 'denied' | 'none'
+function pushAvail(){
+  if (isIOS() && !isStandalone()) return 'home';
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return 'none';
+  if (Notification.permission === 'denied') return 'denied';
+  return 'ok';
+}
+function pushNote(pa){
+  if (pa === 'home') return '아이폰은 사파리 공유 버튼 → 홈 화면에 추가 → 추가한 아이콘으로 열어야 켤 수 있어요.';
+  if (pa === 'denied') return '알림이 막혀 있어요. 아이폰 설정 → 알림 → 둘만의 캘린더에서 허용해 주세요.';
+  if (pa === 'none') return '이 브라우저에서는 알림을 받을 수 없어요.';
+  return '일정이 있는 날만 보내요. 잠금화면에 일정 제목이 보일 수 있어요.';
+}
+function b64ToU8(s){ var t = s.replace(/-/g, '+').replace(/_/g, '/'); t += '==='.slice((t.length + 3) % 4); var bin = atob(t), out = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i); return out; }
+function keyMatch(sub){
+  var k = sub.options && sub.options.applicationServerKey; if (!k) return true;
+  var a = new Uint8Array(k), b = b64ToU8(VAPID_PUBLIC); if (a.length !== b.length) return false;
+  for (var i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+function subArgs(sub){ var j = sub.toJSON(); return { p_key:S.key, p_member_id:S.memberId, p_endpoint:j.endpoint, p_p256dh:j.keys.p256dh, p_auth:j.keys.auth }; }
+function pushInit(){
+  if (!('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.register('sw.js', { scope:'./', updateViaCache:'none' }).then(function(r){
+    swReg = r;
+    return r.pushManager ? r.pushManager.getSubscription() : null;
+  }).then(function(sub){
+    S.push.on = !!sub && keyMatch(sub) && typeof Notification !== 'undefined' && Notification.permission === 'granted';
+    if (S.screen === 'settings') render();
+    pushHeal();
+  }).catch(function(){});
+}
+// 이 기기에 구독이 있으면 한 번(앱을 열 때마다) 서버에 다시 알려 둠: 서버에서 지워졌어도 저절로 복구
+function pushHeal(){
+  if (S.push.healed || !S.push.on || !S.memberId || !swReg || !swReg.pushManager || pushAvail() !== 'ok') return;
+  S.push.healed = true;
+  swReg.pushManager.getSubscription().then(function(sub){
+    if (!sub || !keyMatch(sub)) { S.push.on = false; return; }
+    return api('cal_push_subscribe', subArgs(sub));
+  }).catch(function(){ S.push.healed = false; });
+}
+function pushOff(){
+  S.push.busy = true; render();
+  (swReg && swReg.pushManager ? swReg.pushManager.getSubscription() : Promise.resolve(null)).then(function(sub){
+    if (!sub) return;
+    return api('cal_push_unsubscribe', { p_key:S.key, p_member_id:S.memberId, p_endpoint:sub.endpoint })
+      .catch(function(){ /* 서버에 남아도 다음 발송 때 410 으로 지워짐 */ })
+      .then(function(){ return sub.unsubscribe(); });
+  }).then(function(){ S.push.on = false; S.push.busy = false; render(); toast('아침 알림을 껐어요'); },
+          function(){ S.push.busy = false; render(); toastPlain('끄지 못했어요'); });
+}
+// 내 알림 시각(하루 중 분). 서버 v1.4 이전이면 07:00
+function myPushMin(){ var m = me(); return (m && typeof m.push_min === 'number') ? m.push_min : 420; }
+function savePushTime(min){
+  if (min === myPushMin()) return;
+  api('cal_push_set_time', { p_key:S.key, p_member_id:S.memberId, p_min:min }).then(function(ms){
+    if (S.data && ms) S.data.members = ms;
+    render(); toast('알림 시각을 ' + fromMin(min) + '으로 바꿨어요');
+  }, function(e){
+    if (e.code === 'invalid_time') { toastPlain('05:00~12:00 사이로 골라 주세요'); return; }
+    handleErr(e);
+  });
+}
+function pushDropLocal(){
+  S.push.on = false; S.push.healed = false;
+  if (swReg && swReg.pushManager) swReg.pushManager.getSubscription().then(function(sub){ if (sub) return sub.unsubscribe(); }).catch(function(){});
+}
+
 setInterval(function(){
   if (document.visibilityState === 'visible' && S.memberId && !S.sheet) sync();
 }, POLL_MS);
@@ -1812,6 +1991,7 @@ document.addEventListener('visibilitychange', function(){
 window.addEventListener('online', function(){ if (S.memberId) sync(true); });
 window.addEventListener('offline', function(){ setOffline(true); });
 boot();
+pushInit();
 </script>
 </body>
 </html>

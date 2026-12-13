@@ -1,0 +1,14 @@
+{
+  "name": "둘만의 캘린더",
+  "short_name": "둘만의 캘린더",
+  "id": "/our-calendar/",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#F4F5F8",
+  "theme_color": "#F4F5F8",
+  "lang": "ko-KR",
+  "dir": "ltr",
+  "icons": [
+    { "src": "apple-touch-icon.png", "type": "image/png", "purpose": "any" }
+  ]
+}
